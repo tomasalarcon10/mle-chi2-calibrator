@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>MLE calibrator: how long between market drops?</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/plotly.js/2.35.2/plotly.min.js"></script>
+<style>
+body{margin:0;font-family:Calibri,Carlito,Arial,sans-serif;color:#1F2430;background:#F6F7F9}
+header{background:#1F2430;color:#fff;padding:18px 28px}header h1{margin:0;font-size:26px}header p{margin:6px 0 0;color:#C9CFDA;font-size:15px}
+main{max-width:1320px;margin:0 auto;padding:18px 24px}
+.ctl{display:flex;gap:26px;flex-wrap:wrap;align-items:end;background:#fff;border:1px solid #E3E7EE;border-radius:10px;padding:14px 18px}
+.ctl label{min-width:180px;font-size:13px;color:#5B6475;display:flex;flex-direction:column;gap:4px}.ctl span{white-space:nowrap}select,input{font:inherit;font-size:15px}
+.grid{display:grid;grid-template-columns:1.2fr 1fr;gap:14px;margin-top:14px}
+.card{background:#fff;border:1px solid #E3E7EE;border-radius:10px;padding:10px 14px}
+h3{margin:4px 0 8px;font-size:17px}table{border-collapse:collapse;width:100%;font-size:15px}th,td{padding:6px 9px;border-bottom:1px solid #E3E7EE;text-align:right}th:first-child,td:first-child{text-align:left}th{color:#5B6475;font-weight:600}
+.ok{color:#00798C;font-weight:700}.no{color:#B3412E;font-weight:700}.foot{font-size:12px;color:#5B6475;margin-top:6px}
+</style></head><body>
+<header><h1>How long between market drops? A maximum-likelihood calibrator</h1>
+<p>Pick a series and a drop size. The page fits exponential, lognormal and Weibull waiting times by maximum likelihood and tests each with Pearson's χ².</p></header>
+<main>
+<div class="ctl">
+<label>Series<select id="c_s"></select></label>
+<label><span>A drop is a daily fall of at least <b id="l_t"></b></span><input id="c_t" type="range" min="0.005" max="0.08" step="0.0025" value="0.02"></label>
+<label>Observed vs expected for<select id="c_m"><option value="exponential">Exponential</option><option value="lognormal">Lognormal</option><option value="weibull">Weibull</option></select></label>
+</div>
+<div class="grid">
+<div class="card"><div id="hist" style="height:380px"></div></div>
+<div class="card"><h3 id="h_fit">Fits</h3><table id="fits"></table>
+<div class="foot">Exponential: λ̂ = 1/x̄. Lognormal: μ̂ = mean of ln x, σ̂² = mean of (ln x − μ̂)². Weibull: shape k̂ solves 1/k + mean(ln x) − Σxᵏ ln x / Σxᵏ = 0. Cells are merged until each expects at least 5 gaps; df = cells − 1 − parameters.</div></div>
+<div class="card"><div id="time" style="height:300px"></div></div>
+<div class="card"><h3 id="h_tab">Observed vs expected</h3><table id="tab"></table></div>
+</div>
+</main>
+<script>
+/*MLE_JS*/
+/*APP_DATA*/
+const $ = id => document.getElementById(id), NAMES = {exponential: "Exponential", lognormal: "Lognormal", weibull: "Weibull"}, COL = {exponential: "#D9822B", lognormal: "#00798C", weibull: "#1F2430"};
+for (const [k, v] of Object.entries(DATA.names)) $("c_s").add(new Option(v, k));
+function render() {
+  const s = DATA.series[$("c_s").value], th = +$("c_t").value, mm = $("c_m").value;
+  $("l_t").textContent = (th * 100).toFixed(2).replace(/\.?0+$/, "") + "%";
+  const [g, ev] = MLE.gaps(s.r, th);
+  if (g.length < 15) { $("fits").innerHTML = `<tr><td>Only ${ev.length} drops: lower the threshold.</td></tr>`; return; }
+  const T = {}; for (const n in MLE.MODELS) T[n] = MLE.test(g, n, DATA.edges, DATA.min_expected);
+  $("h_fit").textContent = `${ev.length} drops, ${g.length} gaps, mean ${(g.reduce((a, b) => a + b, 0) / g.length).toFixed(1)} trading days`;
+  const best = Object.keys(T).reduce((a, b) => T[a].aic < T[b].aic ? a : b);
+  const par = n => n === "exponential" ? `λ = ${T[n].params.lam.toFixed(4)}` : n === "lognormal" ? `μ = ${T[n].params.mu.toFixed(3)}, σ = ${T[n].params.sigma.toFixed(3)}` : `k = ${T[n].params.k.toFixed(3)}, scale = ${T[n].params.scale.toFixed(1)}`;
+  $("fits").innerHTML = `<tr><th>Model</th><th>MLE</th><th>ln L</th><th>AIC</th><th>χ² (df)</th><th>p</th><th>At 5%</th></tr>` + Object.keys(T).map(n => {
+    const t = T[n], ok = t.p_value !== null && t.p_value >= 0.05;
+    return `<tr><td>${NAMES[n]}${n === best ? " ★" : ""}</td><td>${par(n)}</td><td>${t.loglik.toFixed(1)}</td><td>${t.aic.toFixed(1)}</td><td>${t.chi2.toFixed(1)} (${t.df})</td><td>${t.p_value === null ? "—" : t.p_value.toExponential(2)}</td><td class="${ok ? "ok" : "no"}">${t.p_value === null ? "—" : ok ? "Not rejected" : "Rejected"}</td></tr>`;
+  }).join("");
+  const t = T[mm]; $("h_tab").textContent = `Observed vs expected: ${NAMES[mm]}`;
+  $("tab").innerHTML = `<tr><th>Gap (days)</th><th>Observed</th><th>Expected</th><th>(O−E)²/E</th></tr>` + t.cells.map(c => `<tr><td>${c.from}${c.to === null ? "+" : c.to === c.from ? "" : "–" + c.to}</td><td>${c.observed}</td><td>${c.expected.toFixed(2)}</td><td>${((c.observed - c.expected) ** 2 / c.expected).toFixed(2)}</td></tr>`).join("") +
+    `<tr><td><b>Total</b></td><td>${g.length}</td><td>${g.length}</td><td><b>${t.chi2.toFixed(2)}</b></td></tr>`;
+  const mx = Math.max(...g), bins = [1, 2, 3, 4, 6, 9, 13, 19, 28, 41, 60, 88, 129, 189, 277, 406, 595, 872].filter(b => b <= mx * 1.5);
+  const xs = [], obs = [], tr = [];
+  for (let i = 0; i < bins.length - 1; i++) { xs.push(Math.sqrt(bins[i] * bins[i + 1])); obs.push(g.filter(v => v >= bins[i] && v < bins[i + 1]).length); }
+  tr.push({x: xs, y: obs, type: "bar", marker: {color: "#C9CFDA"}, name: "Observed gaps", width: xs.map((x, i) => (bins[i + 1] - bins[i]) * 0.9)});
+  for (const n in T) {
+    const cdf = {exponential: MLE.expCdf, lognormal: MLE.lnCdf, weibull: MLE.wbCdf}[n];
+    tr.push({x: xs, y: xs.map((x, i) => g.length * (cdf(bins[i + 1] - 0.5, T[n].params) - cdf(bins[i] - 0.5, T[n].params))), mode: "lines+markers", line: {color: COL[n], width: 2}, name: NAMES[n]});
+  }
+  Plotly.react("hist", tr, {margin: {l: 50, r: 15, t: 40, b: 45}, font: {family: "Calibri, Carlito, Arial"}, title: {text: "Gaps between drops (trading days, log scale)", font: {size: 16}},
+    xaxis: {type: "log", title: "Days until the next drop", gridcolor: "#E3E7EE"}, yaxis: {title: "Number of gaps", gridcolor: "#E3E7EE"}, legend: {orientation: "h", y: -0.22}, barmode: "overlay"}, {displayModeBar: false, responsive: true});
+  Plotly.react("time", [{x: s.dates, y: s.r.map(v => v * 100), mode: "lines", line: {color: "#9AA3B2", width: 1}, name: "Daily return"},
+    {x: ev.map(i => s.dates[i]), y: ev.map(i => s.r[i] * 100), mode: "markers", marker: {color: "#B3412E", size: 6}, name: "Drops"}],
+    {margin: {l: 50, r: 15, t: 40, b: 30}, font: {family: "Calibri, Carlito, Arial"}, title: {text: "Daily returns and drops: they arrive in clusters", font: {size: 16}}, yaxis: {title: "%", gridcolor: "#E3E7EE"}, showlegend: false}, {displayModeBar: false, responsive: true});
+}
+["c_s", "c_t", "c_m"].forEach(k => $(k).addEventListener("input", render));
+render();
+</script></body></html>
